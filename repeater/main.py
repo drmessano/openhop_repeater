@@ -51,6 +51,7 @@ from repeater.packet_router import PacketRouter
 from repeater.region_map_builder import build_region_map, resolve_default_scope_key
 from repeater.sensors import SensorManager
 from repeater.sensors.voltage import battery_voltage_mv
+from repeater import timesync
 from repeater.utils_packet import create_scoped_advert_packet
 from repeater.web.http_server import HTTPStatsServer, _log_buffer
 
@@ -1724,6 +1725,7 @@ class RepeaterDaemon:
                 default_region=default_region,
                 scope_label="room server advert",
                 route_type=advert_route_type,
+                feature1=timesync.advert_feature1(self.config),
             )
 
             injector = getattr(getattr(self, "router", None), "inject_packet", None)
@@ -1754,6 +1756,46 @@ class RepeaterDaemon:
         except Exception as e:
             logger.error("Failed to send room server advert: %s", e, exc_info=True)
             return False
+
+    def _due_timesync_adverts(self, now: float) -> list:
+        """Zero-hop adverts that carry the time, while this node is a time source.
+
+        Nodes only take time from adverts heard zero-hop, so these go out every
+        timesync.interval_minutes for the repeater and each room server.
+        """
+        if not timesync.is_source(self.config):
+            return []
+
+        hours = timesync.interval_minutes(self.config) / 60.0
+        streams = [
+            (
+                "repeater:timesync",
+                "repeater timesync advert",
+                lambda: self.send_advert(advert_kind="direct"),
+            )
+        ]
+        if self.identity_manager is not None:
+            for room_name, identity, room_cfg in sorted(
+                self.identity_manager.get_identities_by_type("room_server"),
+                key=lambda item: str(item[0]).lower(),
+            ):
+                streams.append(
+                    (
+                        f"room:{room_name}:timesync",
+                        f"room '{room_name}' timesync advert",
+                        lambda n=room_name, i=identity, c=room_cfg: self._send_room_server_advert(
+                            room_name=n, identity=i, identity_config=c, advert_kind="direct"
+                        ),
+                    )
+                )
+
+        due = []
+        for key, label, sender in streams:
+            # unlike the other streams, a new one sends at once
+            self._periodic_advert_last_sent.setdefault(key, 0.0)
+            if self._periodic_advert_due(key, hours, now):
+                due.append({"key": key, "label": label, "sender": sender})
+        return due
 
     async def run_periodic_advert_scheduler_tick(self) -> None:
         """Run one scheduler tick for repeater + room-server advert intervals.
@@ -1847,6 +1889,8 @@ class RepeaterDaemon:
                         }
                     )
 
+        scheduled.extend(self._due_timesync_adverts(now))
+
         if not scheduled:
             return
 
@@ -1916,6 +1960,7 @@ class RepeaterDaemon:
                 default_region=default_region,
                 scope_label="advert",
                 route_type=advert_route_type,
+                feature1=timesync.advert_feature1(self.config),
             )
 
             injector = getattr(getattr(self, "router", None), "inject_packet", None)

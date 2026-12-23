@@ -10,6 +10,8 @@ from openhop_core.protocol.packet_utils import PathUtils
 
 from .acl import ACLStoreError
 
+from repeater.timesync import advert_feature1
+
 logger = logging.getLogger("RoomServer")
 
 # Hard limit from C++ simple_room_server
@@ -164,7 +166,7 @@ class RoomServer:
                     name=node_name,
                     lat=latitude,
                     lon=longitude,
-                    feature1=0,
+                    feature1=advert_feature1(config),
                     feature2=0,
                     flags=flags,
                     route_type="flood",
